@@ -9,6 +9,32 @@
 #include <sys/ioctl.h>
 #include "../include/pteye_ioctl.h"
 
+static int read_exact(int fd, void* buffer, size_t size) {
+    uint8_t* bytes = (uint8_t*)buffer;
+    size_t received = 0;
+
+    while(received < size) {
+        ssize_t res = read(fd, bytes+received, size - received);
+
+        if (res < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            return -1;
+        }
+
+        if (res == 0) {
+            errno = EIO;
+            return -1;
+        }
+
+        received += (size_t)res;
+    }
+
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
     if (argc != 2) {
         fprintf(stderr, "Usage: pteye <pid>\n");
@@ -38,30 +64,91 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
-    char buf[256];
-    ssize_t resB;
-    while(1) {
-        resB = read(fd, buf, sizeof(buf));
+    struct pteye_header header = {0};
+    struct pteye_page* pages = NULL;
 
-        if(resB > 0) {
-            size_t res = fwrite(buf, 1, resB, stdout);
-            if (res != (size_t)resB) {
-                fprintf(stderr, "fwrite buf\n");
-                close(fd);
-                return EXIT_FAILURE;
-            }
-        } else if (resB == 0) {
-            break;
-        } else {
-            if (errno == EINTR) {
-                continue;
-            }
-            perror("read");
-            close(fd);
-            return EXIT_FAILURE;
+    int status = EXIT_FAILURE;
+
+    err = read_exact(fd, &header, sizeof(header));
+
+    if (err < 0) {
+        perror("read header");
+        goto cleanup;
+    }
+
+    if (header.magic != PTEYE_MAGIC ||
+        header.version != PTEYE_ABI_VERSION ||
+        header.pid != pid_ ||
+        (header.levels < 3 || header.levels > 5) ||
+        header.page_size != 4096 ||
+        header.page_count > PTEYE_MAX_PAGES ||
+        header.page_count > SIZE_MAX / sizeof(*pages) ||
+        header.truncated > 1
+    ) {
+        fprintf(stderr, "Invalid PTEye snapshot header\n");
+        goto cleanup;
+    }
+
+    if (header.page_count > 0) {
+        pages = calloc(header.page_count, sizeof(*pages));
+
+        if (pages == NULL) {
+            perror("calloc pages");
+            goto cleanup;
+        }
+
+        err = read_exact(
+            fd,
+            pages,
+            header.page_count * sizeof(*pages)
+        );
+
+        if (err < 0) {
+            perror("read pages");
+            goto cleanup;
         }
     }
 
-    close(fd);
-    return EXIT_SUCCESS;
+    printf(
+        "PTEye: The eye is watching you\n"
+        "Target PID     : %d\n"
+        "Paging levels  : %u\n"
+        "Page size      : %llu bytes\n"
+        "VMA count      : %u\n"
+        "Virtual pages  : %llu\n"
+        "Virtual memory : %llu KiB\n"
+        "Captured pages : %llu\n"
+        "Truncated      : %s\n",
+        header.pid,
+        header.levels,
+        header.page_size,
+        header.vma_count,
+        header.total_pages,
+        header.total_pages * (header.page_size / 1024),
+        header.page_count,
+        header.truncated ? "yes" : "no"
+    );
+
+    printf(
+        "\n%-18s  %-18s  %s\n",
+        "VIRTUAL ADDRESS",
+        "PFN",
+        "FLAGS"
+    );
+
+    for (size_t i = 0; i < header.page_count && i < 10; i++) {
+        printf(
+            "0x%016llx  0x%016llx  0x%02llx\n",
+            pages[i].vaddr,
+            pages[i].pfn,
+            pages[i].flags
+        );
+    }
+
+    status = EXIT_SUCCESS;
+
+    cleanup:
+        free(pages);
+        close(fd);
+        return status;
 }
