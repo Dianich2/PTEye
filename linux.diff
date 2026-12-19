@@ -1,0 +1,20 @@
+diff --git a/mm/pagewalk.c b/mm/pagewalk.c
+index 5d87c632a255..49ae998a7fb6 100644
+--- a/mm/pagewalk.c
++++ b/mm/pagewalk.c
+@@ -5,6 +5,7 @@
+ #include <linux/hugetlb.h>
+ #include <linux/mmu_context.h>
+ #include <linux/swap.h>
++#include <linux/export.h>
+ 
+ #include <asm/tlbflush.h>
+ 
+@@ -603,6 +604,7 @@ int walk_page_range(struct mm_struct *mm, unsigned long start,
+ 
+ 	return walk_page_range_mm_unsafe(mm, start, end, ops, private);
+ }
++EXPORT_SYMBOL_GPL(walk_page_range);
+ 
+ /**
+  * walk_kernel_page_table_range - walk a range of kernel pagetables.

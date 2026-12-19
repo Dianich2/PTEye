@@ -9,13 +9,153 @@
 #include <linux/uaccess.h>
 #include <linux/errno.h>
 #include <linux/mutex.h>
+#include <linux/pid.h>
+#include <linux/sched.h>
+#include <linux/sched/task.h>
+#include <linux/sched/mm.h>
+#include <linux/mm.h>
+#include <linux/capability.h>
+#include <linux/pagewalk.h>
+#include <linux/vmalloc.h>
+#include <asm/pgtable.h>
 
 #include "../include/pteye_ioctl.h"
+
+#define PTEYE_MAX_PAGES 8192UL
+
+struct pteye_page {
+    unsigned long vaddr;
+    unsigned long pfn;
+    unsigned long flags;
+};
+
+struct pteye_snapshot {
+    int vma_count;
+    unsigned long total_pages;
+    bool has_pgd;
+    struct pteye_page* pages;
+    size_t page_count;
+    size_t capacity;
+    unsigned int levels;
+    bool truncated;
+};
 
 struct pteye_context {
     __s32 target_pid;
     struct mutex lock;
+    struct pteye_snapshot snapshot;
 };
+
+static int pteye_pte_entry(pte_t* pte, unsigned long addr, unsigned long end, struct mm_walk *walk) {
+    struct pteye_page* page;
+    struct pteye_snapshot* snapshot = walk->private;
+    pte_t entry = ptep_get(pte);
+    unsigned long raw_entry = pte_val(entry);
+
+    if (!(raw_entry & _PAGE_PRESENT)) {
+        return 0;
+    }
+
+    if (!(raw_entry & _PAGE_LEAF)) {
+        return 0;
+    }
+
+    if (!(pte_user(entry))) {
+        return 0;
+    }
+
+    if (snapshot->page_count >= snapshot->capacity) {
+        snapshot->truncated = true;
+        return 1;
+    }
+
+    page = &snapshot->pages[snapshot->page_count];
+    page->vaddr = addr;
+    page->pfn = pte_pfn(entry);
+    page->flags = raw_entry & ((1 << 8) - 1);
+
+    snapshot->page_count += 1;
+
+    return 0;
+}
+
+static const struct mm_walk_ops pteye_walk_ops = {
+    .pte_entry = pteye_pte_entry,
+    .walk_lock = PGWALK_RDLOCK,
+};
+
+static int pteye_capture_snapshot(__s32 target_pid, struct pteye_snapshot *snapshot) {
+    struct pid* pid;
+    struct task_struct* task;
+    struct mm_struct* mm;
+    int err;
+
+    if (!capable(CAP_SYS_PTRACE)) {
+        return -EPERM;
+    }
+
+    pid = find_get_pid(target_pid);
+    if (pid == NULL) {
+        return -ESRCH;
+    }
+
+    task = get_pid_task(pid, PIDTYPE_PID);
+    put_pid(pid);
+
+    if (task == NULL) {
+        return -ESRCH;
+    }
+
+    mm = get_task_mm(task);
+    put_task_struct(task);
+
+    if (mm == NULL) {
+        return -ENXIO;
+    }
+
+    snapshot->capacity = PTEYE_MAX_PAGES;
+    snapshot->page_count = 0;
+    snapshot->truncated = false;
+
+    snapshot->pages = kvcalloc(snapshot->capacity, sizeof(*snapshot->pages), GFP_KERNEL);
+    if (snapshot->pages == NULL) {
+        mmput(mm);
+        return -ENOMEM;
+    }
+
+    if (pgtable_l5_enabled) {
+        snapshot->levels = 5;
+    } else if (pgtable_l4_enabled) {
+        snapshot->levels = 4;
+    } else {
+        snapshot->levels = 3;
+    }
+
+    mmap_read_lock(mm);
+    snapshot->vma_count = mm->map_count;
+    snapshot->total_pages = mm->total_vm;
+    snapshot->has_pgd = (mm->pgd != NULL);
+
+    err = walk_page_range(
+        mm,
+        0,
+        mm->task_size,
+        &pteye_walk_ops,
+        snapshot
+    );
+
+    mmap_read_unlock(mm);
+
+    mmput(mm);
+
+    if (err < 0) {
+        kvfree(snapshot->pages);
+        snapshot->pages = NULL;
+        return err;
+    }
+
+    return 0;
+}
 
 static int pteye_open(struct inode *node, struct file *f) {
     struct pteye_context* p_context = kzalloc(sizeof(*p_context), GFP_KERNEL);
@@ -32,6 +172,7 @@ static int pteye_open(struct inode *node, struct file *f) {
 
 static int pteye_release(struct inode *node, struct file *f) {
     struct pteye_context* p_context = f->private_data;
+    kvfree(p_context->snapshot.pages);
     kfree(p_context);
     f->private_data = NULL;
 
@@ -42,19 +183,43 @@ static int pteye_release(struct inode *node, struct file *f) {
 static ssize_t pteye_read(struct file *f, char __user *buf, size_t count, loff_t *ppos) {
     struct pteye_context* p_context = f->private_data;
 
-    char message[128];
+    char message[512];
+    struct pteye_snapshot snapshot;
     __s32 pid;
     size_t message_len;
 
     mutex_lock(&p_context->lock);
     pid = p_context->target_pid;
+    snapshot = p_context->snapshot;
     mutex_unlock(&p_context->lock);
 
     if (pid == 0) {
         return -ENODATA;
     }
 
-    message_len = scnprintf(message, sizeof(message), "PTEye: The eye is watching you\nTarget PID: %d\n", pid);
+    message_len = scnprintf(
+        message,
+        sizeof(message),
+        "PTEye: The eye is watching you\n"
+        "Target PID     : %d\n"
+        "Address space  : %s\n"
+        "Page directory : %s\n"
+        "VMA count      : %d\n"
+        "Virtual pages  : %lu\n"
+        "Virtual memory : %lu KiB\n"
+        "Paging levels  : %u\n"
+        "Present pages  : %zu\n"
+        "Truncated      : %s\n",
+        pid,
+        "available",
+        snapshot.has_pgd ? "available" : "unavailable",
+        snapshot.vma_count,
+        snapshot.total_pages,
+        snapshot.total_pages * PAGE_SIZE / 1024,
+        snapshot.levels,
+        snapshot.page_count,
+        snapshot.truncated ? "yes" : "no"
+    );
 
     return simple_read_from_buffer(buf, count, ppos, message, message_len);
 }
@@ -62,6 +227,7 @@ static ssize_t pteye_read(struct file *f, char __user *buf, size_t count, loff_t
 static long pteye_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
     struct pteye_context* p_context = f->private_data;
     __s32 pid;
+    int err;
 
     switch(cmd) {
         case PTEYE_SET_PID: {
@@ -77,6 +243,12 @@ static long pteye_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
             if (p_context->target_pid != 0) {
                 mutex_unlock(&p_context->lock);
                 return -EBUSY;
+            }
+
+            err = pteye_capture_snapshot(pid, &p_context->snapshot);
+            if (err != 0) {
+                mutex_unlock(&p_context->lock);
+                return err;
             }
 
             p_context->target_pid = pid;
@@ -128,4 +300,4 @@ module_exit(pteye_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Dianich <podsivalenkodiana@gmail.com>");
 MODULE_DESCRIPTION("PTEye - The all-seeing eye of process page tables");
-MODULE_VERSION("0.3.0");
+MODULE_VERSION("0.5.0");
