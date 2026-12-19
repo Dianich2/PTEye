@@ -4,10 +4,14 @@ ARCH ?= riscv
 CROSS_COMPILE ?= $(CURDIR)/../edu-practice/output/toolchain/bin/riscv64-linux-
 KDIR ?= $(CURDIR)/../edu-practice/linux
 MODULE_DIR := $(CURDIR)/kernel
+CLI_DIR := $(CURDIR)/cli
+BIN_DIR := $(CURDIR)/bin
+CLI_CC := $(CROSS_COMPILE)gcc
+CLI_CFLAGS := -Wall -Wextra -O2 -g -static
 
-.PHONY: all module clean
+.PHONY: all module clean cli
 
-all: module
+all: module cli
 
 module:
 	$(MAKE) -C $(KDIR) \
@@ -15,9 +19,15 @@ module:
     CROSS_COMPILE=$(CROSS_COMPILE) \
     M=$(MODULE_DIR) \
     modules
+
 clean:
 	$(MAKE) -C $(KDIR) \
 	ARCH=$(ARCH) \
     CROSS_COMPILE=$(CROSS_COMPILE) \
 	M=$(MODULE_DIR) \
 	clean
+	rm -f $(BIN_DIR)/pteye
+
+cli:
+	mkdir -p $(BIN_DIR)
+	$(CLI_CC) $(CLI_CFLAGS) $(CLI_DIR)/pteye.c -o $(BIN_DIR)/pteye
