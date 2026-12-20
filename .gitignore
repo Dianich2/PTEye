@@ -16,3 +16,4 @@ modules.order
 *.swp
 /compile_commands.json
 /.cache/clangd/
+/cli/.clangd

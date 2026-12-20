@@ -16,7 +16,7 @@
     #define COLOR_INACTIVE "\033[38;2;82;82;91m"
     #define COLOR_ERROR "\033[38;2;255;65;85m"
     #define COLOR_WHITE "\033[38;2;255;255;255m"
-    
+
     #define COLOR_RESET "\033[0m"
     #define STYLE_BOLD "\033[1m"
     #define STYLE_DIM  "\033[2m"

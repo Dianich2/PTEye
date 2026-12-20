@@ -167,13 +167,13 @@ static void pteye_print_banner(bool use_color) {
             "%s%s%s\n",
             COLOR(use_color, logo_gradient_color[i]),
             logo[i],
-            COLOR(use_color, COLOR_RESET) 
+            COLOR(use_color, COLOR_RESET)
         );
     }
 
     printf(
-        "\n            %s%sTHE ALL-SEEING EYE%s\n", 
-        COLOR(use_color, STYLE_BOLD), 
+        "\n            %s%sTHE ALL-SEEING EYE%s\n",
+        COLOR(use_color, STYLE_BOLD),
         COLOR(use_color, COLOR_WHITE),
         COLOR(use_color, COLOR_RESET)
     );
