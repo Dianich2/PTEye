@@ -7,7 +7,90 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <stdbool.h>
 #include "../include/pteye_ioctl.h"
+
+#define PTEYE_MAX_LEVELS 5
+#define PTEYE_INDEX_BITS 9
+#define PTEYE_PAGE_SHIFT 12
+#define PTEYE_INDEX_MASK 0x1FFULL
+
+static __u32 pteye_get_idx(uint64_t vaddr, __u32 levels, __u32 depth) {
+    __u32 shift = PTEYE_PAGE_SHIFT + PTEYE_INDEX_BITS * (levels - depth - 1);
+    __u32 idx = (vaddr >> shift) & PTEYE_INDEX_MASK;
+
+    return idx;
+}
+
+static const char* pteye_level_name(__u32 levels, __u32 depth) {
+    static const char *const table[3][PTEYE_MAX_LEVELS] = {
+        { "PGD", "PMD", "PTE" },
+        { "PGD", "PUD", "PMD", "PTE" },
+        { "PGD", "P4D", "PUD", "PMD", "PTE" }
+    };
+
+    if (levels < 3 || levels > PTEYE_MAX_LEVELS)
+        return "UNKNOWN";
+
+    if (depth >= levels)
+        return "UNKNOWN";
+
+    return table[levels - 3][depth];
+
+}
+
+static void pteye_print_tree(
+    const struct pteye_page* pages,
+    size_t begin,
+    size_t end,
+    __u32 levels,
+    __u32 depth,
+    bool* has_next
+) {
+    size_t i = begin;
+
+    while (i < end) {
+        __u32 idx = pteye_get_idx(pages[i].vaddr, levels, depth);
+        size_t j = i + 1;
+
+        while (j < end && pteye_get_idx(pages[j].vaddr, levels, depth) == idx) {
+            j++;
+        }
+
+        bool last = j == end;
+        for (size_t k = 0; k < depth; k++) {
+            if (has_next[k]) {
+                printf("│   ");
+            } else {
+                printf("    ");
+            }
+        }
+
+        if (last) {
+            printf("└── ");
+        } else {
+            printf("├── ");
+        }
+
+        printf("%s[%03u]", pteye_level_name(levels, depth), idx);
+
+        if (depth == levels - 1) {
+            printf(
+                "  VA 0x%016llx  │  PFN 0x%08llx  │  FLAGS 0x%02llx\n",
+                pages[i].vaddr,
+                pages[i].pfn,
+                pages[i].flags
+            );
+        } else {
+            printf(" (%zu %s)\n", j - i, (j - i == 1 ? "page" : "pages"));
+
+            has_next[depth] = !last;
+            pteye_print_tree(pages, i, j, levels, depth + 1, has_next);
+        }
+
+        i = j;
+    }
+}
 
 static int read_exact(int fd, void* buffer, size_t size) {
     uint8_t* bytes = (uint8_t*)buffer;
@@ -79,7 +162,7 @@ int main(int argc, char* argv[]) {
     if (header.magic != PTEYE_MAGIC ||
         header.version != PTEYE_ABI_VERSION ||
         header.pid != pid_ ||
-        (header.levels < 3 || header.levels > 5) ||
+        (header.levels < 3 || header.levels > PTEYE_MAX_LEVELS) ||
         header.page_size != 4096 ||
         header.page_count > PTEYE_MAX_PAGES ||
         header.page_count > SIZE_MAX / sizeof(*pages) ||
@@ -129,20 +212,11 @@ int main(int argc, char* argv[]) {
         header.truncated ? "yes" : "no"
     );
 
-    printf(
-        "\n%-18s  %-18s  %s\n",
-        "VIRTUAL ADDRESS",
-        "PFN",
-        "FLAGS"
-    );
-
-    for (size_t i = 0; i < header.page_count && i < 10; i++) {
-        printf(
-            "0x%016llx  0x%016llx  0x%02llx\n",
-            pages[i].vaddr,
-            pages[i].pfn,
-            pages[i].flags
-        );
+    bool has_next[PTEYE_MAX_LEVELS] = {0};
+    if (header.page_count == 0) {
+        printf("no pages\n");
+    } else {
+        pteye_print_tree(pages, 0, header.page_count, header.levels, 0, has_next);
     }
 
     status = EXIT_SUCCESS;
