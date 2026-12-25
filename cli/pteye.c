@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <stdbool.h>
 #include "../include/pteye_ioctl.h"
+#include "options.h"
 #include "render.h"
 
 static int read_exact(int fd, void* buffer, size_t size) {
@@ -37,21 +38,34 @@ static int read_exact(int fd, void* buffer, size_t size) {
     return 0;
 }
 
+static size_t pteye_filter_pages(struct pteye_page* pages, size_t count, const struct pteye_options* options) {
+    size_t read_idx = 0;
+    size_t write_idx = 0;
+
+    while(read_idx < count && (options->limit == 0 || write_idx < options->limit)) {
+        if ((pages[read_idx].flags & options->flags_mask) == options->flags_mask) {
+            if(read_idx != write_idx) {
+                pages[write_idx] = pages[read_idx];
+            }
+
+            write_idx++;
+        }
+
+        read_idx++;
+    }
+
+    return write_idx;
+}
+
 int main(int argc, char* argv[]) {
-    if (argc != 2) {
-        fprintf(stderr, "Usage: pteye <pid>\n");
+    struct pteye_options options;
+    int err = pteye_parse_options(argc, argv, &options);
+    if (err == 1) {
+        return EXIT_SUCCESS;
+    }
+    if (err == -1) {
         return EXIT_FAILURE;
     }
-
-    char *end = NULL;
-    errno = 0;
-    long pid = strtol(argv[1], &end, 10);
-    if (end == argv[1] || errno == ERANGE || pid <= 0 || pid > INT32_MAX || *end != '\0') {
-        fprintf(stderr, "Invalid pid\n");
-        return EXIT_FAILURE;
-    }
-
-    __s32 pid_ = (__s32)pid;
 
     int fd = open("/dev/pteye", O_RDONLY);
     if (fd < 0) {
@@ -59,7 +73,7 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
-    int err = ioctl(fd, PTEYE_SET_PID, &pid_);
+    err = ioctl(fd, PTEYE_SET_PID, &options.pid);
     if (err != 0) {
         perror("error ioctl");
         close(fd);
@@ -68,6 +82,7 @@ int main(int argc, char* argv[]) {
 
     struct pteye_header header = {0};
     struct pteye_page* pages = NULL;
+    size_t displayed_count = 0;
 
     int status = EXIT_FAILURE;
 
@@ -80,7 +95,7 @@ int main(int argc, char* argv[]) {
 
     if (header.magic != PTEYE_MAGIC ||
         header.version != PTEYE_ABI_VERSION ||
-        header.pid != pid_ ||
+        header.pid != options.pid ||
         (header.levels < 3 || header.levels > PTEYE_MAX_LEVELS) ||
         header.page_size != 4096 ||
         header.page_count > PTEYE_MAX_PAGES ||
@@ -91,7 +106,7 @@ int main(int argc, char* argv[]) {
         goto cleanup;
     }
 
-    if (header.page_count > 0) {
+    if (!options.summary && header.page_count > 0) {
         pages = calloc(header.page_count, sizeof(*pages));
 
         if (pages == NULL) {
@@ -109,10 +124,15 @@ int main(int argc, char* argv[]) {
             perror("read pages");
             goto cleanup;
         }
+
+        displayed_count = pteye_filter_pages(
+            pages,
+            header.page_count,
+            &options
+        );
     }
 
-    bool use_color = isatty(STDOUT_FILENO);
-    pteye_render(&header, pages, use_color);
+    pteye_render(&header, pages, displayed_count, &options);
 
     status = EXIT_SUCCESS;
 

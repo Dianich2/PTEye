@@ -8,7 +8,7 @@ CLI_DIR := $(CURDIR)/cli
 BIN_DIR := $(CURDIR)/bin
 CLI_CC := $(CROSS_COMPILE)gcc
 CLI_CFLAGS := -Wall -Wextra -O2 -g -static
-CLI_SRCS := $(CLI_DIR)/pteye.c $(CLI_DIR)/render.c
+CLI_SRCS := $(CLI_DIR)/pteye.c $(CLI_DIR)/render.c $(CLI_DIR)/options.c $(CLI_DIR)/json.c
 
 .PHONY: all module clean cli
 

@@ -2,9 +2,14 @@
 
 #include "render.h"
 #include "colors.h"
+#include "options.h"
+#include "json.h"
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #define PTEYE_INDEX_BITS 9
 #define PTEYE_PAGE_SHIFT 12
@@ -203,7 +208,7 @@ static void pteye_print_section(const char* title, bool use_color) {
     );
 }
 
-static void pteye_print_summary(const struct pteye_header* header, bool use_color) {
+static void pteye_print_summary(const struct pteye_header* header, bool use_color, size_t displayed_count, bool summary_only) {
     const char* muted = COLOR(use_color, COLOR_MUTED);
     const char* white = COLOR(use_color, COLOR_WHITE);
     const char* reset = COLOR(use_color, COLOR_RESET);
@@ -258,10 +263,21 @@ static void pteye_print_summary(const struct pteye_header* header, bool use_colo
     );
 
     printf(
-        "    %s%-18s%s%s%-14llu%s"
-        "%s%-18s%s%s%s%s\n\n",
+        "    %s%-18s%s%s%-14llu%s",
         muted, "Captured pages", reset,
-        white, header->page_count, reset,
+        white, header->page_count, reset
+    );
+
+    if (!summary_only) {
+        printf(
+            "%s%-18s%s%s%zu%s\n    ",
+            muted, "Displayed pages", reset,
+            white, displayed_count, reset
+        );
+    }
+
+    printf(
+        "%s%-18s%s%s%s%s\n\n",
         muted, "Snapshot", reset,
         status_color, status, reset
     );
@@ -322,13 +338,26 @@ static void pteye_print_footer(bool use_color) {
     );
 }
 
-void pteye_render(const struct pteye_header* header, const struct pteye_page* pages, bool use_color) {
+void pteye_render(const struct pteye_header* header, const struct pteye_page* pages, size_t displayed_count, const struct pteye_options* options) {
+    bool use_color = isatty(STDOUT_FILENO) && !options->no_color;
     bool has_next[PTEYE_MAX_LEVELS] = {0};
 
-    pteye_print_banner(use_color);
-    pteye_print_separator(use_color);
+    if (options->json) {
+        pteye_print_json(header, pages, displayed_count, options->summary);
+        return;
+    }
 
-    pteye_print_summary(header, use_color);
+    if (options->summary) {
+        pteye_print_summary(header, use_color, displayed_count, true);
+        return;
+    }
+
+    if (!options->no_banner) {
+        pteye_print_banner(use_color);
+        pteye_print_separator(use_color);
+    }
+
+    pteye_print_summary(header, use_color, displayed_count, false);
     pteye_print_separator(use_color);
 
     pteye_print_legend(use_color);
@@ -336,17 +365,22 @@ void pteye_render(const struct pteye_header* header, const struct pteye_page* pa
 
     pteye_print_section("PAGE TABLE TREE", use_color);
 
-    if (header->page_count == 0) {
+    if (displayed_count == 0) {
+        const char* message = header->page_count == 0
+            ? "No valid user pages found"
+            : "No pages match the specified flags";
+
         printf(
-            "    %sNo valid user pages found%s\n",
+            "    %s%s%s\n",
             COLOR(use_color, COLOR_MUTED),
+            message,
             COLOR(use_color, COLOR_RESET)
         );
     } else {
         pteye_print_tree(
             pages,
             0,
-            header->page_count,
+            displayed_count,
             header->levels,
             0,
             has_next,
@@ -356,6 +390,8 @@ void pteye_render(const struct pteye_header* header, const struct pteye_page* pa
 
     printf("\n");
 
-    pteye_print_separator(use_color);
-    pteye_print_footer(use_color);
+    if (!options->no_banner) {
+        pteye_print_separator(use_color);
+        pteye_print_footer(use_color);
+    }
 }
